@@ -24,14 +24,20 @@ class MazeDataset(Dataset):
         self.dataset_path = dataset_path
         self.split = split
 
-        # Load the appropriate parquet file
-        if split == 'train':
-            file_path = os.path.join(dataset_path, 'maze_dataset_train.parquet')
+        # Load the appropriate parquet file (supports direct .parquet path,
+        # maze_dataset_{split}.parquet, and queen_dataset_{split}.parquet)
+        if os.path.isfile(dataset_path) and dataset_path.endswith('.parquet'):
+            file_path = dataset_path
         else:
-            file_path = os.path.join(dataset_path, 'maze_dataset_test.parquet')
-
-        if not os.path.exists(file_path):
-            raise FileNotFoundError(f"Dataset file not found: {file_path}")
+            candidates = [
+                os.path.join(dataset_path, f'maze_dataset_{split}.parquet'),
+                os.path.join(dataset_path, f'queen_dataset_{split}.parquet'),
+            ]
+            file_path = next((p for p in candidates if os.path.exists(p)), None)
+            if file_path is None:
+                raise FileNotFoundError(
+                    f"Dataset file not found for split='{split}'. Checked: {', '.join(candidates)}"
+                )
 
         # Load the parquet file
         self.data = pd.read_parquet(file_path)

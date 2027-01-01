@@ -175,3 +175,16 @@ B = (id >> 16) & 255
 python generate_queens_puzzle.py --n 7 --count 6400 --outdir ./train_7_6400 --seed 1 --max-attempts 300 --cell-size 64 --queen-radius 16 --image-format png
 python convert_queen_to_parquet.py --queen-outdir ./train_7_6400 --dataset-outdir ./queen_train_7 --test-ratio 0.5 --seed 42
 ```
+
+## Evaluating Generated Queens Solutions
+
+Use the standalone grader in `infer/eval_queen.py` (backed by `infer/queen_metrics.py`) to evaluate generated Queens solution images against a generated or Hugging Face parquet dataset:
+
+```bash
+python ../infer/eval_queen.py \
+  --dataset_path ./queen_dataset_n7 \
+  --split test \
+  --image_dir /path/to/generated_images \
+  --output_json ./queen_eval_results.json \
+  --pass_k 5
+```

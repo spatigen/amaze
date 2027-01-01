@@ -37,13 +37,24 @@ from PIL import Image
 from tqdm import tqdm
 from torch.utils.data import Dataset, DataLoader
 
+import torch
+
 IS_CIRCLE_DATASET = False
-if IS_CIRCLE_DATASET:
-    from flow_grpo.maze_rewards_circle import maze_reward
-    import torch
-else:
-    from flow_grpo.maze_rewards import maze_reward
-    import torch
+try:
+    from infer import maze_metrics
+    maze_reward = maze_metrics.maze_metric
+except ImportError:
+    maze_metrics = None
+    if IS_CIRCLE_DATASET:
+        from flow_grpo.maze_rewards_circle import maze_reward
+    else:
+        from flow_grpo.maze_rewards import maze_reward
+
+from infer.queen_metrics import (
+    extract_queen_grid_size,
+    is_queen_dataset,
+    queen_metric,
+)
 
 try:
     from openai import OpenAI
@@ -75,7 +86,10 @@ except ImportError:
     print("   安装命令: pip install 'volcengine-python-sdk[ark]'")
     VOLCANO_AVAILABLE = False
 
-from dataset.maze_dataset import MazeDataset
+try:
+    from data.maze_dataset import MazeDataset
+except ImportError:
+    from dataset.maze_dataset import MazeDataset
 
 # # 导入奖励函数
 # from concurrent import futures  # 确保 futures 模块总是可用
@@ -246,6 +260,10 @@ class MazePromptImageDataset(Dataset):
         # Fallback: try direct maze_config
         if not maze_config:
             maze_config = metadata.get('maze_config', {})
+        if not maze_config:
+            q_n = extract_queen_grid_size(metadata)
+            if q_n is not None:
+                maze_config = {'width': q_n, 'height': q_n, 'shape': 'queen'}
         
         return maze_config
 
@@ -660,6 +678,10 @@ def process_single_sample(
     
     if not maze_config:
         maze_config = metadata.get('maze_config', {})
+    if not maze_config:
+        q_n = extract_queen_grid_size(metadata)
+        if q_n is not None:
+            maze_config = {'width': q_n, 'height': q_n, 'shape': 'queen'}
     
     # 圆形数据集按layers分组，其他数据集按width/height分组
     if is_circle_dataset:
@@ -1128,23 +1150,10 @@ def eval_with_api(
         client = OpenAI(**client_kwargs)
         print(f"✅ OpenAI 客户端初始化成功 (模型: {model_name})")
     
-    # 初始化奖励函数（如果可用）
-    eval_reward_fn = None
-    reward_executor = None
-    if maze_reward is not None:
-        try:
-            print(f"🎯 初始化奖励函数 (device: {device})...")
-            eval_reward_fn = maze_reward(device)
-            reward_executor = ThreadPoolExecutor(max_workers=8)
-            print("✅ 奖励函数初始化成功")
-        except Exception as e:
-            print(f"⚠️ 警告: 无法初始化奖励函数: {e}")
-            print("   将继续运行，但不计算 rewards")
-    else:
-        print("⚠️ 警告: 奖励函数模块未导入，将不计算 rewards")
-    
     # 检测是否是圆形数据集
     is_circle_dataset = dataset_path and 'circle/maze-dataset' in dataset_path
+    if maze_metrics is not None:
+        maze_metrics.IS_CIRCLE = bool(is_circle_dataset)
     
     # 加载数据集
     print(f"📂 加载数据集: {dataset_path} (split: {split})")
@@ -1160,6 +1169,30 @@ def eval_with_api(
     )
     
     print(f"📊 数据集大小: {len(dataset)}")
+
+    # 初始化奖励函数（自动识别 Maze / Queen 数据集）
+    eval_reward_fn = None
+    reward_executor = None
+    if is_queen_dataset(dataset):
+        try:
+            print(f"🎯 检测到 Queens 数据集，初始化 Queen 奖励函数 (device: {device})...")
+            eval_reward_fn = queen_metric(device)
+            reward_executor = ThreadPoolExecutor(max_workers=8)
+            print("✅ Queen 奖励函数初始化成功")
+        except Exception as e:
+            print(f"⚠️ 警告: 无法初始化 Queen 奖励函数: {e}")
+            print("   将继续运行，但不计算 rewards")
+    elif maze_reward is not None:
+        try:
+            print(f"🎯 初始化奖励函数 (device: {device})...")
+            eval_reward_fn = maze_reward(device)
+            reward_executor = ThreadPoolExecutor(max_workers=8)
+            print("✅ 奖励函数初始化成功")
+        except Exception as e:
+            print(f"⚠️ 警告: 无法初始化奖励函数: {e}")
+            print("   将继续运行，但不计算 rewards")
+    else:
+        print("⚠️ 警告: 奖励函数模块未导入，将不计算 rewards")
     
     # 加载已有结果（如果提供了 resume_dir）
     completed_attempts = set()

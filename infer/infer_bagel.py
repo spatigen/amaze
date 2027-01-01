@@ -25,6 +25,7 @@ from infer.bagel.inferencer import InterleaveInferencer
 
 import numpy as np
 from infer import maze_metrics
+from infer import queen_metrics
 import torch
 from functools import partial
 import tqdm
@@ -32,7 +33,13 @@ from PIL import Image
 from torch.utils.data import Dataset, DataLoader
 from huggingface_hub import snapshot_download
 
-from dataset.maze_dataset import MazeDataset
+try:
+    from data.maze_dataset import MazeDataset
+except ImportError:
+    try:
+        from infer.bagel.data.maze_dataset import MazeDataset
+    except ImportError:
+        from dataset.maze_dataset import MazeDataset
 
 
 tqdm = partial(tqdm.tqdm, dynamic_ncols=True)
@@ -163,7 +170,13 @@ class MazePromptImageDataset(Dataset):
         # Fallback: try direct maze_config
         if not maze_config:
             maze_config = metadata.get('maze_config', {})
-        
+
+        # Fallback: Queens dataset stores board size n in sample_json / n column
+        if not maze_config:
+            q_n = queen_metrics.extract_queen_grid_size(metadata)
+            if q_n is not None:
+                maze_config = {'width': q_n, 'height': q_n, 'shape': 'queen'}
+
         return maze_config
 
     def __len__(self):
@@ -308,6 +321,10 @@ def eval(inferencer, inference_hyper, test_dataloader, tokenizer, config, accele
                 pass
         if not maze_config:
             maze_config = metadata.get('maze_config', {})
+        if not maze_config:
+            q_n = queen_metrics.extract_queen_grid_size(metadata)
+            if q_n is not None:
+                maze_config = {'width': q_n, 'height': q_n, 'shape': 'queen'}
         
         # 圆形数据集按layers分组，其他数据集按width/height分组
         if is_circle_dataset:
@@ -462,6 +479,10 @@ def eval(inferencer, inference_hyper, test_dataloader, tokenizer, config, accele
                 # 如果上面没找到，尝试直接从 metadata 获取
                 if not maze_config:
                     maze_config = metadata.get('maze_config', {})
+                if not maze_config:
+                    q_n = queen_metrics.extract_queen_grid_size(metadata)
+                    if q_n is not None:
+                        maze_config = {'width': q_n, 'height': q_n, 'shape': 'queen'}
                 
                 width = maze_config.get('width', 0)
                 height = maze_config.get('height', 0)
@@ -494,6 +515,10 @@ def eval(inferencer, inference_hyper, test_dataloader, tokenizer, config, accele
                 # 如果上面没找到，尝试直接从 metadata 获取
                 if not maze_config:
                     maze_config = metadata.get('maze_config', {})
+                if not maze_config:
+                    q_n = queen_metrics.extract_queen_grid_size(metadata)
+                    if q_n is not None:
+                        maze_config = {'width': q_n, 'height': q_n, 'shape': 'queen'}
                 
                 # 圆形数据集使用 layers，其他数据集使用 width x height
                 if is_circle_dataset:
@@ -1077,7 +1102,11 @@ def main(_):
         raise NotImplementedError(f"Unsupported prompt_fn: {config.prompt_fn}")
 
     autocast = accelerator.autocast
-    eval_reward_fn = maze_metrics.maze_metric(accelerator.device)
+    if queen_metrics.is_queen_dataset(test_dataset):
+        logger.info("Detected Queens dataset; using infer.queen_metrics.queen_metric")
+        eval_reward_fn = queen_metrics.queen_metric(accelerator.device)
+    else:
+        eval_reward_fn = maze_metrics.maze_metric(accelerator.device)
     executor = futures.ThreadPoolExecutor(max_workers=8)
 
     test_dataloader = accelerator.prepare(test_dataloader)

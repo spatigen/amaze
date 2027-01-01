@@ -44,13 +44,15 @@ The framework currently supports the following image editing backends:
 |-- assets/                 # README images for maze and queen examples
 |-- config/                 # Base, task, and SFT configuration files
 |-- data/                   # Parquet dataset loaders shared by supported tasks
-|-- infer/                  # Inference scripts, model code, and maze metrics
+|-- infer/                  # Inference scripts, model code, and evaluation metrics
 |   |-- bagel/              # Bagel-specific inference/modeling code
+|   |-- eval_queen.py       # Standalone CLI grader for Queens puzzle predictions
 |   |-- infer_api.py        # API-based image editing inference
 |   |-- infer_bagel.py      # Bagel inference entry point
 |   |-- infer_janus.py      # Janus inference entry point
 |   |-- infer_qwen.py       # Qwen-Image-Edit inference entry point
-|   `-- maze_metrics.py     # Maze path evaluation metrics
+|   |-- maze_metrics.py     # Maze path evaluation metrics
+|   `-- queen_metrics.py    # Queens puzzle cell-level & pixel-level evaluation metrics
 |-- mazes-generator/        # Maze sample generation and parquet conversion
 |-- queen-generator/        # Queens puzzle generation and parquet conversion
 |-- scripts/                # Shell wrappers for batch inference
@@ -188,15 +190,56 @@ accelerate launch --multi_gpu --num_processes 2 --mixed_precision bf16 infer/inf
 
 ## Evaluation
 
-Maze evaluation logic is implemented in `infer/maze_metrics.py`. It measures
-whether the edited output produces a valid path and reports maze-solving
-statistics.
+### Maze Evaluation
 
-Queens datasets include solved-board images and JSON metadata produced by
-`queen-generator`, so generated images can be inspected against the ground truth
-through the shared parquet fields. Task-specific Queens metrics can be added on
-top of the generated `sample_json`, `queens`, `regions`, and `cell_map`
-metadata.
+Maze evaluation logic is implemented in `infer/maze_metrics.py`. It measures
+whether the edited output produces a valid blue solution path and reports
+cell-level coverage, background violation, and pixel-wise MSE (`mse_inside`,
+`mse_outside`, `mse_solution`).
+
+### Queens Evaluation
+
+Queens puzzle automatic evaluation is implemented in `infer/queen_metrics.py`
+with a standalone offline CLI grader in `infer/eval_queen.py` (no PyTorch or
+CUDA required for standalone evaluation). The inference entry points
+(`infer_bagel.py`, `infer_qwen.py`, `infer_janus.py`, `infer_api.py`) also
+auto-detect Queens parquet datasets and dispatch to `infer/queen_metrics.py`.
+
+#### Reported Metrics
+
+For an $N \times N$ board with ground-truth queen cells $C_{\text{gt}}$
+($|C_{\text{gt}}| = N$), non-queen cells $C_{\text{bg}}$ ($|C_{\text{bg}}| = N^2 - N$),
+and detected queen cells $C_{\text{pred}}$:
+
+- **Logical validity**:
+  - `gt_cell_coverage` (Coverage): $|C_{\text{pred}} \cap C_{\text{gt}}| / |C_{\text{gt}}|$
+  - `background_violation` (Bg Violation): $|C_{\text{pred}} \setminus C_{\text{gt}}| / |C_{\text{bg}}|$
+  - `pred_violation` (Pred Violation): $|C_{\text{pred}} \setminus C_{\text{gt}}| / |C_{\text{pred}}|$ (0 when $|C_{\text{pred}}| = 0$)
+  - `pass_score`: $\max(0, \text{gt\_cell\_coverage} - \text{background\_violation})$ (`1.0` iff $C_{\text{pred}} = C_{\text{gt}}$)
+  - `exact_match`: `1.0` iff $C_{\text{pred}} = C_{\text{gt}}$ (aggregated as `Pass@1` and `Pass@5` / `Pass@K`)
+  - `valid_queens`: independent verification of all Queens rules (exact count $N$, one per row/column/region, no 8-neighbor touching)
+- **Pixel-wise fidelity** (RGB mean squared error on $[0, 1]$):
+  - `mse_inside`: MSE over pixels inside ground-truth queen cells
+  - `mse_outside`: MSE over pixels outside ground-truth queen cells
+  - `mse_solution`: MSE over the full image
+
+#### Standalone Offline Grading
+
+Grade a directory of generated images directly against the Hugging Face test
+parquet (`queen/queen-dataset/queen_dataset_test.parquet`) or a locally
+converted dataset directory:
+
+```bash
+python infer/eval_queen.py \
+  --dataset_path /path/to/queen/queen-dataset/queen_dataset_test.parquet \
+  --image_dir /path/to/generated_images \
+  --output_json ./queen_eval_results.json \
+  --save_vis_dir ./queen_eval_vis \
+  --pass_k 5
+```
+
+You can also pass a JSONL manifest (`{"id": "...", "image_path": "...", "attempt": 1}`)
+via `--predictions_jsonl` instead of `--image_dir`.
 
 ## Configuration
 

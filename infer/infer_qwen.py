@@ -25,11 +25,20 @@ from torch.utils.data import DataLoader
 from accelerate import Accelerator
 from functools import partial
 
+# Ensure repo root is on sys.path
+_REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if _REPO_ROOT not in sys.path:
+    sys.path.insert(0, _REPO_ROOT)
 # 添加Janus目录到路径，以便导入maze_dataset和maze_rewards
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), 'Janus'))
 from data.maze_dataset import MazeDataset
 IS_CIRCLE=False
-from infer.maze_metrics import maze_metric
+from infer.maze_metrics import create_maze_reward_function
+from infer.queen_metrics import (
+    create_queen_reward_function,
+    extract_queen_grid_size,
+    is_queen_dataset,
+)
 
 tqdm = partial(tqdm, dynamic_ncols=True)
 
@@ -68,10 +77,11 @@ def main(args):
     if accelerator.is_main_process:
         print(f"Dataset loaded: {len(dataset)} samples")
     
-    # 创建reward函数
+    # 创建reward函数（自动识别 Maze / Queen 数据集）
+    is_queen = is_queen_dataset(dataset)
     if accelerator.is_main_process:
-        print("Creating maze reward function...")
-    reward_fn = maze_metric()
+        print(f"Creating {'queen' if is_queen else 'maze'} reward function...")
+    reward_fn = create_queen_reward_function() if is_queen else create_maze_reward_function()
     if accelerator.is_main_process:
         print("Reward function created")
     
@@ -105,6 +115,10 @@ def main(args):
                 pass
         if not maze_config:
             maze_config = metadata.get('maze_config', {})
+        if not maze_config:
+            q_n = extract_queen_grid_size(metadata)
+            if q_n is not None:
+                maze_config = {'width': q_n, 'height': q_n, 'shape': 'queen'}
         
         # 按width/height分组
         if IS_CIRCLE: 
@@ -312,10 +326,15 @@ def main(args):
                                     maze_width = maze_config.get('width')
                                     maze_height = maze_config.get('height')
                             
-                            # 如果找不到width和height，使用默认值
+                            # 如果找不到width和height，尝试从 Queen sample_json/n 读取，否则使用默认值
                             if maze_width is None or maze_height is None:
-                                maze_width = 3
-                                maze_height = 3
+                                q_n = extract_queen_grid_size(metadata)
+                                if q_n is not None:
+                                    maze_width = q_n
+                                    maze_height = q_n
+                                else:
+                                    maze_width = 3
+                                    maze_height = 3
                             else:
                                 # 确保width和height是整数
                                 try:
@@ -332,7 +351,9 @@ def main(args):
                                 'sol_img': sol_img,
                                 'mask_img': mask_img,
                                 'cell_map': cell_map,
-                                'metadata': metadata_content  # 包含maze_config, path_cell_ids等
+                                'metadata': metadata_content,  # 包含maze_config, path_cell_ids等
+                                'sample_json': metadata.get('sample_json'),
+                                'n': metadata.get('n'),
                             }
                             
                             # 调用reward函数
@@ -354,6 +375,9 @@ def main(args):
                                     'background_violation': float(rewards_dict_batch['background_violation'][0]) if 'background_violation' in rewards_dict_batch else 0.0,
                                     'avg': float(rewards_dict_batch['avg'][0]) if 'avg' in rewards_dict_batch else 0.0,
                                 }
+                                for extra_k in ('pred_violation', 'pass_score', 'exact_match', 'valid_queens'):
+                                    if extra_k in rewards_dict_batch:
+                                        sample_rewards[extra_k] = float(rewards_dict_batch[extra_k][0])
                             except Exception as e:
                                 if accelerator.is_local_main_process:
                                     print(f'[GPU {rank}] Error computing rewards for sample {sample_id}: {str(e)}')

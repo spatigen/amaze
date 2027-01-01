@@ -14,6 +14,10 @@ CUDA_VISIBLE_DEVICES=0 python infer_new.py \
 """
 
 import os
+import sys
+_REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if _REPO_ROOT not in sys.path:
+    sys.path.insert(0, _REPO_ROOT)
 import json
 import torch
 import argparse
@@ -29,7 +33,15 @@ from transformers import AutoModelForCausalLM
 
 from janus.models import VLChatProcessor
 from data.maze_dataset import MazeDataset
-from maze_rewards import create_maze_reward_function
+try:
+    from infer.maze_metrics import create_maze_reward_function
+except ImportError:
+    from maze_rewards import create_maze_reward_function
+from infer.queen_metrics import (
+    create_queen_reward_function,
+    extract_queen_grid_size,
+    is_queen_dataset,
+)
 
 logger = logging.getLogger(__name__)
 logging.basicConfig(level='INFO')
@@ -460,6 +472,10 @@ class InferenceDataset(Dataset):
         # 回退：尝试直接从 metadata 获取
         if not maze_config:
             maze_config = metadata.get('maze_config', {})
+        if not maze_config:
+            q_n = extract_queen_grid_size(metadata)
+            if q_n is not None:
+                maze_config = {'width': q_n, 'height': q_n, 'shape': 'queen'}
         
         return maze_config
     
@@ -524,14 +540,6 @@ def main(args: argparse.Namespace):
     model = model.to(device).eval()
     logger.info('Model loaded successfully')
     
-    # 初始化 Reward Function
-    try:
-        reward_fn = create_maze_reward_function()
-        logger.info('Reward function initialized')
-    except Exception as e:
-        logger.warning(f"Could not initialize reward function: {e}. Rewards will be 0.")
-        reward_fn = None
-
     # 加载数据
     dataset = InferenceDataset(
         args.data_path,
@@ -541,6 +549,18 @@ def main(args: argparse.Namespace):
         samples_per_size=args.samples_per_size,
         filter_shape=args.filter_shape
     )
+
+    # 初始化 Reward Function（自动识别 Maze / Queen 数据集）
+    try:
+        if is_queen_dataset(dataset):
+            reward_fn = create_queen_reward_function()
+            logger.info('Queen reward function initialized')
+        else:
+            reward_fn = create_maze_reward_function()
+            logger.info('Maze reward function initialized')
+    except Exception as e:
+        logger.warning(f"Could not initialize reward function: {e}. Rewards will be 0.")
+        reward_fn = None
     
     os.makedirs(args.output_dir, exist_ok=True)
     results = []
@@ -575,6 +595,10 @@ def main(args: argparse.Namespace):
         
         if not maze_config:
             maze_config = metadata.get('maze_config', {})
+        if not maze_config:
+            q_n = extract_queen_grid_size(metadata)
+            if q_n is not None:
+                maze_config = {'width': q_n, 'height': q_n, 'shape': 'queen'}
         
         # 圆形数据集按layers分组，其他数据集按width/height分组
         if is_circle_dataset:
@@ -720,7 +744,9 @@ def main(args: argparse.Namespace):
                             'sol_img': sample.get('sol_img'),
                             'mask_img': sample.get('mask_img'),
                             'cell_map': sample.get('cell_map'),
-                            'metadata': metadata
+                            'metadata': metadata,
+                            'sample_json': metadata.get('sample_json') if isinstance(metadata, dict) else None,
+                            'n': metadata.get('n') if isinstance(metadata, dict) else None,
                         }
                         
                         try:
